@@ -350,11 +350,20 @@ class DifferentiableScene:
         model_options: dict[str, Any] | None = None,
         **scene_options,
     ) -> DifferentiableScene:
-        """Compose USD assets (or consume a stage), compile, and batch the resulting scene."""
+        """Batch a USD stage or asset list using Nabla's rigid collision representation.
+
+        Supply ``model_options={"collision_mode": "strict"}`` to require the source
+        contact representation. In the default ``"nabla"`` mode, fixed links are
+        fused and ``collision_proxies`` may map collider paths to USD assets with
+        convex pieces. The resulting model has one fixed topology per batch.
+        """
         from .usd_scene import build_mujoco_model
 
-        options = {"canonicalize_joint_frames": True, "explicit_pairs": True}
+        options = {"canonicalize_joint_frames": True, "explicit_pairs": True, "collision_mode": "nabla"}
         options.update(model_options or {})
+        options.setdefault("collapse_fixed_joints", options["collision_mode"] == "nabla")
+        if options["collision_mode"] == "nabla":
+            options.setdefault("contact_gap", 0.0)
         model = build_mujoco_model(stage_or_assets, dt=dt, **options)
         return cls(model, num_envs=num_envs, device=device, **scene_options)
 

@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import math
 import os
-from collections.abc import Sequence
+import warnings
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -22,6 +23,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
+
+from . import _nabla_collision
 
 if TYPE_CHECKING:
     import mujoco
@@ -104,7 +107,7 @@ def _expand_instances(stage: Usd.Stage) -> None:
             prim.SetInstanceable(False)
 
 
-def _check_collision_representation(prim: Usd.Prim, schemas: Sequence[str]) -> None:
+def _check_collision_representation(prim: Usd.Prim, schemas, *, checked_topology: bool) -> None:
     if not prim.HasAPI(UsdPhysics.CollisionAPI) or not UsdPhysics.CollisionAPI(prim).GetCollisionEnabledAttr().Get():
         return
     hydroelastic = prim.GetAttribute("newton:hydroelasticEnabled")
@@ -116,7 +119,7 @@ def _check_collision_representation(prim: Usd.Prim, schemas: Sequence[str]) -> N
         return
     approximation_attribute = prim.GetAttribute("physics:approximation")
     approximation = str(approximation_attribute.Get()).lower() if approximation_attribute else "none"
-    if "NewtonSDFCollisionAPI" in schemas or approximation == "sdf":
+    if any("sdf" in schema.lower() and "collision" in schema.lower() for schema in schemas) or approximation == "sdf":
         raise NotImplementedError(
             f"Mesh {prim.GetPath()} selects Newton SDF collision. External Newton SDF/narrowphase contacts "
             "cannot be preserved by Nabla's convex MuJoCo mesh contacts."
@@ -125,26 +128,13 @@ def _check_collision_representation(prim: Usd.Prim, schemas: Sequence[str]) -> N
         return
     if approximation not in ("none", ""):
         raise NotImplementedError(f"Unsupported mesh collision approximation {approximation!r} on {prim.GetPath()}.")
+    if checked_topology:
+        return
 
     # An unapproximated closed convex mesh has the same collision surface as
     # its convex hull. Open surfaces and concavities would be silently filled
     # by MuJoCo's convex mesh collider, so reject them before Newton cooks them.
-    import trimesh
-
-    mesh = UsdGeom.Mesh(prim)
-    points = mesh.GetPointsAttr().Get()
-    counts = mesh.GetFaceVertexCountsAttr().Get()
-    indices = mesh.GetFaceVertexIndicesAttr().Get()
-    triangles = []
-    offset = 0
-    for count in counts or ():
-        face = indices[offset : offset + count]
-        triangles.extend((face[0], face[i], face[i + 1]) for i in range(1, count - 1))
-        offset += count
-    vertices, vertex_map = np.unique(np.asarray(points), axis=0, return_inverse=True)
-    geometry = trimesh.Trimesh(
-        vertices=vertices, faces=vertex_map[np.asarray(triangles, dtype=np.int64)], process=False
-    )
+    geometry = _nabla_collision.mesh_geometry(prim)
     if not geometry.is_convex:
         raise NotImplementedError(
             f"Unapproximated mesh collider {prim.GetPath()} is open or concave; Nabla's MuJoCo mesh contacts "
@@ -272,21 +262,24 @@ def compose_usd_scene(assets: Sequence[UsdAsset], *, gravity: Sequence[float] | 
     return stage
 
 
-def _prepare_stage(stage: Usd.Stage, gravity: Sequence[float] | None) -> Usd.Stage:
+def _prepare_stage(stage, gravity, collision_mode, collision_proxies, report):
     """Validate the supported rigid subset and expand instances without editing the caller's stage."""
     _check_stage(stage)
     stage = Usd.Stage.Open(stage.Flatten())
     _expand_instances(stage)
 
+    pending = []
+    if collision_mode == "nabla":
+        pending = _nabla_collision.lower_stage(stage, collision_proxies or {}, report, _check_stage)
+    elif collision_mode != "strict" or collision_proxies:
+        raise ValueError("collision_mode must be nabla or strict; collision_proxies require nabla mode.")
+
     scenes = []
     for prim in stage.Traverse():
         if prim.IsA(UsdPhysics.Scene):
             scenes.append(prim)
-        authored_schemas = prim.GetMetadata("apiSchemas")
-        schemas = list(prim.GetAppliedSchemas())
-        if authored_schemas is not None:
-            schemas.extend(authored_schemas.GetAppliedItems())
-        _check_collision_representation(prim, schemas)
+        schemas = _nabla_collision.applied_schemas(prim)
+        _check_collision_representation(prim, schemas, checked_topology=collision_mode == "nabla")
         if any(
             any(word in schema.lower() for word in ("deformable", "particle", "cloth", "tetmesh")) for schema in schemas
         ):
@@ -333,7 +326,7 @@ def _prepare_stage(stage: Usd.Stage, gravity: Sequence[float] | None) -> Usd.Sta
         )
     if policies and any(policy != policies[0] for policy in policies[1:]):
         raise ValueError("A single MuJoCo world requires consistent PhysicsScene settings across all USD assets.")
-    return stage
+    return stage, pending
 
 
 def build_newton_model(
@@ -342,6 +335,9 @@ def build_newton_model(
     collapse_fixed_joints: bool = False,
     gravity: Sequence[float] | None = None,
     load_visual_shapes: bool = False,
+    collision_mode: str = "nabla",
+    collision_proxies: Mapping[str, str | Path] | None = None,
+    collision_report: list[str] | None = None,
 ) -> newton.Model:
     """Import a composed USD stage into one CPU Newton model and one physics world.
 
@@ -353,12 +349,18 @@ def build_newton_model(
 
     Gravity is world-space SI acceleration. ``None`` preserves consistent USD
     PhysicsScene settings, or uses 9.81 m/s² along the stage's negative up axis
-    if there is no scene. The stage's up axis is retained. Unsupported unit
-    conversion, kinematic motion, sampled physics, acceleration drives, SDF or
-    hydroelastic contacts, open/concave unapproximated mesh collisions, and
-    deformable physics raise explicit errors. Closed convex meshes and explicit
-    convex/bounding approximations are supported. Newton's additional importer
-    diagnostics remain visible to the caller.
+    if there is no scene. The stage's up axis is retained.
+
+    The default native collision mode freezes stationary, unjointed kinematic bodies
+    and replaces SDF/hydroelastic response with native surface contacts. Concave
+    closed meshes are decomposed into at most 64 convex pieces. For tight clearances
+    or open meshes, supply collision_proxies mapping composed collider paths to
+    meter-unit USD files. Each proxy default prim must contain enabled primitive or
+    closed convex colliders in source-collider local coordinates. Proxy geometry can
+    affect inferred mass properties. Pass a list as collision_report to collect each
+    approximation, otherwise conversion emits a warning. collision_mode="strict"
+    rejects source physics requiring these approximations. Animated and deformable
+    physics, acceleration drives and nonmetric stages are unsupported in both modes.
     """
     import newton
     import warp as wp
@@ -366,7 +368,8 @@ def build_newton_model(
     from newton.usd import SchemaResolverMjc, SchemaResolverNewton, SchemaResolverPhysx
 
     stage = scene if isinstance(scene, Usd.Stage) else compose_usd_scene(scene, gravity=gravity)
-    stage = _prepare_stage(stage, gravity)
+    changes = []
+    stage, pending = _prepare_stage(stage, gravity, collision_mode, collision_proxies, changes)
     up_axis = str(UsdGeom.GetStageUpAxis(stage))
     acceleration = _vector(gravity, 3, "gravity") if gravity is not None else None
     builder = newton.ModelBuilder(up_axis=up_axis)
@@ -383,6 +386,7 @@ def build_newton_model(
         load_cameras=False,
         schema_resolvers=[SchemaResolverNewton(), SchemaResolverPhysx(), SchemaResolverMjc()],
     )
+    _nabla_collision.decompose(builder, imported, pending, changes, load_visual_shapes)
     if acceleration is not None:
         builder.world_gravity[builder.current_world] = wp.vec3(*acceleration)
     builder.end_world()
@@ -404,7 +408,12 @@ def build_newton_model(
         raise NotImplementedError(f"Newton did not import enabled USD physics: {', '.join(missing)}")
     if not builder.body_count and not builder.shape_count:
         raise ValueError("The selected USD scene contains no supported rigid bodies or colliders.")
-    return builder.finalize(device="cpu")
+    model = builder.finalize(device="cpu")
+    if collision_report is not None:
+        collision_report.extend(changes)
+    elif changes:
+        warnings.warn("Nabla-native USD collision conversion:\n" + "\n".join(changes), stacklevel=2)
+    return model
 
 
 def build_mujoco_model(
@@ -414,7 +423,11 @@ def build_mujoco_model(
     collapse_fixed_joints: bool = False,
     gravity: Sequence[float] | None = None,
     load_visual_shapes: bool = False,
+    collision_mode: str = "nabla",
+    collision_proxies: Mapping[str, str | Path] | None = None,
+    collision_report: list[str] | None = None,
     explicit_pairs: bool = True,
+    contact_gap: float | None = None,
     canonicalize_joint_frames: bool = False,
 ) -> mujoco.MjModel:
     """Compile one Newton model into a native MuJoCo model for differentiable use.
@@ -441,6 +454,11 @@ def build_mujoco_model(
     pairs only; ``False`` returns the unmodified native contact representation.
     Pair enumeration has quadratic setup cost in the number of collision geoms.
 
+    ``contact_gap`` optionally overrides each geom's contact detection gap in
+    meters and assigns twice that gap to each explicit pair. Zero discards
+    separated candidates outside the contact margin. MuJoCo's active contact
+    margin and force law are preserved. The default retains authored gaps.
+
     ``canonicalize_joint_frames=True`` moves each single hinge/slide body's
     origin onto its joint anchor, as required by the NablaEngine forest model.
     It preserves generalized coordinates, world collision geometry, inertial
@@ -454,11 +472,16 @@ def build_mujoco_model(
 
     if not math.isfinite(dt) or dt <= 0:
         raise ValueError("dt must be a positive finite timestep in seconds.")
+    if contact_gap is not None and (not math.isfinite(contact_gap) or contact_gap < 0):
+        raise ValueError("contact_gap must be a nonnegative finite distance in meters.")
     model = build_newton_model(
         scene,
         collapse_fixed_joints=collapse_fixed_joints,
         gravity=gravity,
         load_visual_shapes=load_visual_shapes,
+        collision_mode=collision_mode,
+        collision_proxies=collision_proxies,
+        collision_report=collision_report,
     )
 
     class SceneConverter(SolverMuJoCo):
@@ -476,7 +499,7 @@ def build_mujoco_model(
     # joint reference configuration and its default velocities are always zero.
     initial = solver.mj_data
     needs_key = not np.array_equal(initial.qpos, original.qpos0) or np.any(initial.qvel) or np.any(initial.act)
-    if not explicit_pairs and not canonicalize_joint_frames and not needs_key:
+    if not explicit_pairs and not canonicalize_joint_frames and not needs_key and contact_gap is None:
         return original
     spec = solver.scene_spec.copy()
     spec.option.timestep = dt
@@ -484,6 +507,15 @@ def build_mujoco_model(
         spec.add_key(name=_USD_INITIAL_STATE_KEY, qpos=initial.qpos, qvel=initial.qvel, act=initial.act)
     if explicit_pairs:
         _materialize_contact_pairs(original, spec)
+    if contact_gap is not None:
+        for geom in spec.geoms:
+            geom.gap = contact_gap
+        for pair in spec.pairs:
+            pair.gap = 2 * contact_gap
+        if collision_report is not None:
+            collision_report.append(
+                f"Native contact detection gap: {contact_gap:g} m per geom, {2 * contact_gap:g} m per pair"
+            )
     if canonicalize_joint_frames:
         _canonicalize_joint_frames(original, spec)
     return spec.compile()

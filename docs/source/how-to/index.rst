@@ -614,11 +614,11 @@ How-to Guides
 
          :doc:`Differentiating a multi-asset USD scene </source/how-to/differentiable_scene>`
 
-         Run differentiable rigid-body rollouts and restart selected worlds from a saved state.
+         Differentiate multi-asset rollouts and actor parameters, and restart selected worlds from a saved state.
 
          .. container:: guide-metadata
 
-            :guide-tag-newton:`Newton`
+            :guide-tag-newton:`Newton` :guide-tag:`NablaEngine` :guide-tag:`PyTorch`
 
       .. container:: guide-entry
 
