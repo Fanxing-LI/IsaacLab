@@ -612,6 +612,16 @@ How-to Guides
 
       .. container:: guide-entry
 
+         :doc:`Differentiating a multi-asset USD scene </source/how-to/differentiable_scene>`
+
+         Run differentiable rigid-body rollouts and restart selected worlds from a saved state.
+
+         .. container:: guide-metadata
+
+            :guide-tag-newton:`Newton`
+
+      .. container:: guide-entry
+
          :doc:`SuperMimic-style Motion Tracking </source/experimental-features/model_based>`
 
          Download reference data and train or play a G1 policy with RSL-RL SuperMimic.

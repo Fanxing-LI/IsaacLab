@@ -1973,6 +1973,9 @@ mimic = [
     { name = "isaaclab-teleop" },
     { name = "robomimic", marker = "sys_platform != 'win32'" },
 ]
+nabla = [
+    { name = "nablaengine", marker = "platform_machine == 'x86_64' and sys_platform != 'win32'" },
+]
 newton-neural = [
     { name = "newton-neural" },
 ]
@@ -2134,6 +2137,7 @@ requires-dist = [
     { name = "meshio", specifier = ">=5.3.5" },
     { name = "moviepy", marker = "extra == 'video'", specifier = ">=1.0.3,<2.0.0.dev0" },
     { name = "myst-parser", marker = "extra == 'dev'" },
+    { name = "nablaengine", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'nabla'", git = "https://github.com/sailab-ai/NablaEngine.git?rev=e1ec3507e2c2a13a74ffc6bbc5ff48c6547a74ee" },
     { name = "newton", extras = ["optix"], marker = "extra == 'optix'" },
     { name = "newton", extras = ["sim"], git = "https://github.com/newton-physics/newton.git?rev=838ddf544927333559af894dfba0edb1a9efba04" },
     { name = "newton-neural", marker = "extra == 'newton-neural'", git = "https://github.com/newton-physics/newton-neural.git?rev=06da4d2a604f3dbb48127a9010c41511cdd37a32" },
@@ -2217,7 +2221,7 @@ requires-dist = [
     { name = "warp-lang", specifier = "==1.20.0" },
     { name = "warp-nn", specifier = ">=0.5.0" },
 ]
-provides-extras = ["tetrahedralization", "video", "optix", "newton-neural", "importers", "test", "dev", "sb3", "skrl", "skrl-jax", "rl-games", "wandb", "rsl-rl", "torchrl", "viser", "rerun", "isaacsim", "ov", "ovphysx", "ovrtx", "mimic", "teleop", "ovxr", "rlinf", "leapp", "fovi", "all"]
+provides-extras = ["tetrahedralization", "video", "optix", "nabla", "newton-neural", "importers", "test", "dev", "sb3", "skrl", "skrl-jax", "rl-games", "wandb", "rsl-rl", "torchrl", "viser", "rerun", "isaacsim", "ov", "ovphysx", "ovrtx", "mimic", "teleop", "ovxr", "rlinf", "leapp", "fovi", "all"]
 
 [[package]]
 name = "isaaclab-experimental"
@@ -3552,6 +3556,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/21/dc/603751677fff302f34396e206b610f556a59d7fe58b9a2145f54e96b48e8/myst_parser-5.1.0.tar.gz", hash = "sha256:ab69322dc6719dcc7f296479dbb70181b66df6ed315064f92dbc85c0e1bf2f02", size = 101182, upload-time = "2026-05-13T09:38:19.361Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/09/dc/f3dfb7488b770f3f67e6545085bf2abea5172e88f57b8ad25ef860ca704c/myst_parser-5.1.0-py3-none-any.whl", hash = "sha256:9c91c52b3cdb4d94a6506e4fab4e2f296c7623a0da0dcbe6de1565c3dad67a8a", size = 85817, upload-time = "2026-05-13T09:38:17.904Z" },
+]
+
+[[package]]
+name = "nablaengine"
+version = "1.0.5"
+source = { git = "https://github.com/sailab-ai/NablaEngine.git?rev=e1ec3507e2c2a13a74ffc6bbc5ff48c6547a74ee#e1ec3507e2c2a13a74ffc6bbc5ff48c6547a74ee" }
+dependencies = [
+    { name = "mujoco" },
+    { name = "numpy" },
 ]
 
 [[package]]

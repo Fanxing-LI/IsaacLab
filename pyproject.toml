@@ -116,6 +116,11 @@ video = ["moviepy>=1.0.3,<2.0.0.dev0"]
 
 optix = ["newton[optix]"]
 
+# CUDA compiler and analytic adjoint for the optional multi-asset differentiable scene API.
+nabla = [
+    "nablaengine @ git+https://github.com/sailab-ai/NablaEngine.git@e1ec3507e2c2a13a74ffc6bbc5ff48c6547a74ee ; sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
+
 # Learned robot dynamics models and solvers backing the ``newton_nerd`` and ``newton_mjwarp_nerd`` physics presets.
 newton-neural = [
     "newton-neural @ git+https://github.com/newton-physics/newton-neural.git@06da4d2a604f3dbb48127a9010c41511cdd37a32",
